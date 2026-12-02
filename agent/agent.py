@@ -190,6 +190,9 @@ Rules:
 - Exclude a stock only for material company-specific negative news (fraud, guidance cut,
   major lawsuit, regulatory action), never for price moves alone. Max {MAX_EXCLUDED}.
 - Use only the headlines and numbers provided. Do not invent events or figures.
+- If part of the user's goal is something this engine cannot do (for example splitting
+  money into separate pools with different rules, bonds, options, or crypto), say so
+  plainly in the rationale and explain what you did instead.
 - Write for a non-expert. This is not financial advice."""
 
 
@@ -290,6 +293,19 @@ def validate(goal: dict, active_m: dict, cand_m: dict) -> tuple[bool, list[str]]
     return ok, reasons
 
 
+def activity_warnings(active_m: dict, cand_m: dict) -> list[str]:
+    """Flag proposals that look safe mainly because they stop trading.
+
+    Informational only: it does not block the proposal, so the user can
+    decide whether sitting mostly in cash matches the goal.
+    """
+    a, c = active_m.get("closed_trades", 0), cand_m.get("closed_trades", 0)
+    if a >= 20 and c < a * 0.25:
+        return [f"Note: the proposal trades far less ({c} vs {a} closed trades in the backtest window), "
+                f"so much of its lower risk comes from holding cash rather than better trades."]
+    return []
+
+
 # ── main entry points ────────────────────────────────────────────────────────
 
 def run_agent(trigger: str = "manual", end: str | None = None) -> dict:
@@ -353,12 +369,13 @@ def run_agent(trigger: str = "manual", end: str | None = None) -> dict:
         else:
             cand_m = backtest_overrides(prices, cand_s, cand_p, excluded)
             passed, reasons = validate(goal, active_m, cand_m)
+            reasons += activity_warnings(active_m, cand_m)
             proposal["validation"].update(candidate=cand_m, passed=passed, reasons=reasons)
             if not passed:
                 proposal["status"] = "blocked"
             elif doc["mode"] == "auto":
                 store.apply_version(doc, cand_s, cand_p, excluded, "agent (auto)",
-                                    proposal["rationale"][:300], proposal["id"])
+                                    assistant._trim(proposal["rationale"], 600), proposal["id"])
                 proposal["status"] = "applied_auto"
             else:
                 proposal["status"] = "pending"
@@ -378,7 +395,7 @@ def _run_summary(p: dict) -> dict:
     return {"id": p["id"], "created_at": p["created_at"], "trigger": p.get("trigger"),
             "status": p["status"], "confidence": p.get("confidence"),
             "changes": p.get("changes", {}), "excluded_to": p.get("excluded_to"),
-            "summary": p.get("market_summary", "")[:300]}
+            "summary": assistant._trim(p.get("market_summary", ""), 400)}
 
 
 def decide(proposal_id: str, approve: bool) -> dict:
@@ -393,7 +410,7 @@ def decide(proposal_id: str, approve: bool) -> dict:
     if approve:
         c = p["candidate"]
         store.apply_version(doc, c["strategy"], c["portfolio"], c["excluded"], "you (approved)",
-                            p["rationale"][:300], p["id"])
+                            assistant._trim(p["rationale"], 600), p["id"])
     p["status"] = "approved" if approve else "rejected"
     p["decided_at"] = store.now_iso()
     doc["runs"] = [_run_summary(p) if r["id"] == p["id"] else r for r in doc["runs"]]
