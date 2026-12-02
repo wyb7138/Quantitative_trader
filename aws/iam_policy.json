@@ -4,13 +4,18 @@
     {
       "Sid": "S3Cache",
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
       "Resource": "arn:aws:s3:::YOUR_CACHE_BUCKET/*"
     },
     {
       "Sid": "S3Reports",
       "Effect": "Allow",
-      "Action": ["s3:PutObject"],
+      "Action": [
+        "s3:PutObject"
+      ],
       "Resource": "arn:aws:s3:::YOUR_CACHE_BUCKET/reports/*"
     },
     {
@@ -30,7 +35,9 @@
     {
       "Sid": "SNS",
       "Effect": "Allow",
-      "Action": ["sns:Publish"],
+      "Action": [
+        "sns:Publish"
+      ],
       "Resource": "arn:aws:sns:*:*:quant-alerts"
     },
     {
@@ -43,6 +50,14 @@
         "logs:DescribeLogStreams"
       ],
       "Resource": "arn:aws:logs:*:*:log-group:/quant/*"
+    },
+    {
+      "Sid": "Secrets",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "arn:aws:secretsmanager:*:*:secret:quant-trader/*"
     }
   ]
 }

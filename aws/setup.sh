@@ -23,6 +23,7 @@ ALERT_EMAIL="wyb.404@gmail.com"               # change this
 LAMBDA_FUNCTION="quant-paper-trader"
 LAMBDA_ROLE="quant-paper-trader-role"
 LOG_GROUP="/quant/paper-trader"
+AI_SECRET_ID="quant-trader/anthropic"          # Secrets Manager: {"ANTHROPIC_API_KEY": "..."}
 # ─────────────────────────────────────────────────────────────────────────────
 
 echo "=== Setting up Quant_trader AWS infrastructure in ${REGION} ==="
@@ -199,10 +200,20 @@ python3 -m pip install \
   protobuf \
   websockets
 
+# Anthropic SDK for the strategy agent (pure-Python + binary wheels for its deps)
+python3 -m pip install \
+  --platform manylinux2014_x86_64 \
+  --target /tmp/lambda_pkg \
+  --implementation cp \
+  --python-version 3.12 \
+  --only-binary=:all: \
+  --upgrade \
+  anthropic
+
 # Copy only the Python source modules Lambda needs.
 # data/ is copied file-by-file to avoid pulling in data/cache/ (which can be
 # hundreds of MB of parquet files from local backtests).
-cp -r backtest paper_trader portfolio strategy /tmp/lambda_pkg/
+cp -r backtest paper_trader portfolio strategy ai agent broker /tmp/lambda_pkg/
 cp config.py lambda_handler.py main.py /tmp/lambda_pkg/
 mkdir -p /tmp/lambda_pkg/data
 cp data/__init__.py data/fetcher.py /tmp/lambda_pkg/data/
@@ -229,7 +240,7 @@ echo "→ Uploading deployment zip to S3"
 aws s3 cp /tmp/quant_lambda.zip "s3://${CACHE_BUCKET}/lambda/quant_lambda.zip" --region "${REGION}"
 
 echo "→ Lambda function: ${LAMBDA_FUNCTION}"
-ENV_VARS="Variables={CACHE_BUCKET=${CACHE_BUCKET},STATE_TABLE=${TABLE_NAME},TRADES_TABLE=${TRADES_TABLE},ALERT_TOPIC_ARN=${TOPIC_ARN},CW_LOG_GROUP=${LOG_GROUP}}"
+ENV_VARS="Variables={CACHE_BUCKET=${CACHE_BUCKET},STATE_TABLE=${TABLE_NAME},TRADES_TABLE=${TRADES_TABLE},ALERT_TOPIC_ARN=${TOPIC_ARN},CW_LOG_GROUP=${LOG_GROUP},AI_SECRET_ID=${AI_SECRET_ID}}"
 if aws lambda get-function --function-name "${LAMBDA_FUNCTION}" --region "${REGION}" 2>/dev/null; then
   echo "   Already exists — updating code and layers."
   aws lambda update-function-code \
@@ -285,6 +296,34 @@ aws events put-targets \
   --rule quant-paper-tick \
   --targets "Id=1,Arn=${LAMBDA_ARN}" \
   --region "${REGION}"
+
+# 8. Weekly strategy-agent run: same Lambda, different input.
+# Monday 13:15 UTC (before the US open). The agent only PROPOSES unless the
+# user switched the Agent tab to "Apply automatically".
+echo "→ EventBridge schedule (strategy agent, weekly)"
+aws events put-rule \
+  --name quant-strategy-agent \
+  --schedule-expression "cron(15 13 ? * MON *)" \
+  --state ENABLED \
+  --region "${REGION}"
+
+aws lambda add-permission \
+  --function-name "${LAMBDA_FUNCTION}" \
+  --statement-id EventBridgeAgentTrigger \
+  --action lambda:InvokeFunction \
+  --principal events.amazonaws.com \
+  --source-arn "arn:aws:events:${REGION}:${ACCOUNT_ID}:rule/quant-strategy-agent" \
+  --region "${REGION}" 2>/dev/null || true
+
+aws events put-targets \
+  --rule quant-strategy-agent \
+  --targets "Id=1,Arn=${LAMBDA_ARN},Input='{\"task\":\"agent\"}'" \
+  --region "${REGION}"
+
+if ! aws secretsmanager describe-secret --secret-id "${AI_SECRET_ID}" --region "${REGION}" >/dev/null 2>&1; then
+  echo "   NOTE: create the API key secret before the first agent run:"
+  echo "   aws secretsmanager create-secret --name ${AI_SECRET_ID} --secret-string '{\"ANTHROPIC_API_KEY\":\"sk-ant-...\"}' --region ${REGION}"
+fi
 
 echo ""
 echo "=== Setup complete ==="

@@ -148,6 +148,59 @@ def _portfolio_value(state: dict, prices: dict) -> float:
 # ── Single tick ───────────────────────────────────────────────────────────────
 
 def _tick(state: dict, symbols: list[str]) -> None:
+    """One trading tick using the agent's active strategy version.
+
+    Reads the active overrides (parameters, excluded symbols, kill switch)
+    from agent/store.py on every tick, so an approved change takes effect on
+    the next run without redeploying.
+    """
+    from agent.store import active_overrides
+    from strategy.overrides import config_overrides
+
+    strategy, portfolio, excluded, paused = active_overrides()
+    if paused:
+        print("  Trading paused (kill switch) — skipping tick.")
+        _cw_log({"event": "tick_skip", "reason": "paused"})
+        return
+    symbols = [s for s in symbols if s not in set(excluded)]
+    with config_overrides(strategy, portfolio):
+        _tick_inner(state, symbols)
+
+
+_broker = None
+
+
+def _mirror_to_broker(trade: dict) -> None:
+    """Send the simulated trade to the configured broker (no-op by default).
+
+    The simulated ledger stays the source of truth for decisions; broker
+    results are logged.  Reconciling positions from the broker is the next
+    step before trading real money (see README "Path to a real account").
+    """
+    global _broker
+    from broker import OrderRejected, get_broker
+    from broker.guards import check_order
+
+    try:
+        if _broker is None:
+            _broker = get_broker()
+        if _broker.name == "internal":
+            return
+        side = "buy" if trade["action"] == "BUY" else "sell"
+        check_order(trade["symbol"], int(trade["shares"]), side, float(trade["price"]), paused=False)
+        coid = f"qt-{trade['symbol']}-{trade['time'].replace(' ', 'T').replace(':', '')}-{side}"
+        result = _broker.submit_market_order(trade["symbol"], int(trade["shares"]), side,
+                                             coid, float(trade["price"]))
+        info = {"event": "broker_order", **result.__dict__}
+    except OrderRejected as exc:
+        info = {"event": "broker_rejected", "symbol": trade["symbol"], "reason": str(exc)}
+    except Exception as exc:  # never let a broker problem crash the tick
+        info = {"event": "broker_error", "symbol": trade["symbol"], "error": str(exc)}
+    print(f"  [BROKER] {info}")
+    _cw_log(info)
+
+
+def _tick_inner(state: dict, symbols: list[str]) -> None:
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     today = datetime.date.today()
     start = (today - datetime.timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
@@ -197,6 +250,7 @@ def _tick(state: dict, symbols: list[str]) -> None:
                      "entry_price": round(entry, 4), "pnl": pnl}
             state["trades"].append(trade)
             record_trade(trade)
+            _mirror_to_broker(trade)
             _publish_trade(trade)
             _cw_log({"event": "trade", **trade})
 
@@ -215,6 +269,7 @@ def _tick(state: dict, symbols: list[str]) -> None:
                      "entry_price": round(entry, 4), "pnl": pnl}
             state["trades"].append(trade)
             record_trade(trade)
+            _mirror_to_broker(trade)
             _publish_trade(trade)
             _cw_log({"event": "trade", **trade})
 
@@ -244,6 +299,7 @@ def _tick(state: dict, symbols: list[str]) -> None:
                  "entry_price": round(price, 4), "pnl": 0}
         state["trades"].append(trade)
         record_trade(trade)
+        _mirror_to_broker(trade)
         _publish_trade(trade)
         _cw_log({"event": "trade", **trade})
 
