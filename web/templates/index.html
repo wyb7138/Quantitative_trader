@@ -13,11 +13,12 @@
       <span class="logo">◈</span>
       <div>
         <h1>Quant Trader</h1>
-        <p class="tagline">Mean Reversion + Momentum · RSI · Bollinger · MACD</p>
+        <p class="tagline">Describe a trading idea in plain English · get a real backtest · paper trading only</p>
       </div>
     </div>
     <nav class="tabs">
-      <button class="tab active" data-tab="dashboard">Dashboard</button>
+      <button class="tab active" data-tab="ai">AI Strategy</button>
+      <button class="tab" data-tab="dashboard">Dashboard</button>
       <button class="tab" data-tab="signals">Signals</button>
       <button class="tab" data-tab="backtest">Backtest</button>
       <button class="tab" data-tab="trades">Trades</button>
@@ -25,8 +26,59 @@
   </header>
 
   <main>
+    <!-- ── AI STRATEGY ───────────────────────────────────────────────── -->
+    <section id="ai" class="panel active">
+      <div class="panel-head">
+        <h2>Describe a strategy</h2>
+        <span id="ai-mode" class="flag hidden"></span>
+      </div>
+      <p class="hint">Write your idea the way you'd say it. The AI turns it into settings, the engine
+        backtests it on real historical prices, and the AI explains what happened.
+        Educational simulation only, not financial advice.</p>
+      <form id="ai-form" class="ai-form">
+        <textarea id="ai-prompt" class="input ai-input" maxlength="600" rows="3"
+          placeholder="e.g. Buy beaten-down big tech stocks when they look oversold, hold at most 3, and cut losses at 4%. Test 2022 to 2024."></textarea>
+        <div class="ai-row">
+          <div class="chips" id="ai-examples">
+            <button type="button" class="chip">Conservative: only buy when 2+ signals agree, 3% stop loss</button>
+            <button type="button" class="chip">Aggressive momentum on NVDA, TSLA, META and AMZN in 2023</button>
+            <button type="button" class="chip">Oversold healthcare stocks, small positions, 2022 to 2024</button>
+          </div>
+          <button type="submit" class="btn primary">Backtest it</button>
+        </div>
+      </form>
+      <div id="ai-status" class="hint"></div>
+
+      <div id="ai-results" class="hidden">
+        <div class="ai-grid">
+          <div class="ai-card">
+            <h3 class="section-title flush">How the AI read your idea</h3>
+            <p id="ai-summary" class="ai-summary"></p>
+            <div id="ai-params" class="chips static"></div>
+            <ul id="ai-assumptions" class="ai-notes"></ul>
+          </div>
+          <div class="ai-card">
+            <h3 class="section-title flush">What happened</h3>
+            <div id="ai-explanation" class="ai-explanation"></div>
+          </div>
+        </div>
+
+        <div class="cards" id="ai-metrics"></div>
+        <h3 class="section-title">Equity Curve</h3>
+        <div class="chart-box"><canvas id="ai-equity-chart"></canvas></div>
+
+        <div class="ai-feedback" id="ai-feedback">
+          <span>Was this useful?</span>
+          <button type="button" class="btn ghost" data-helpful="1">👍 Yes</button>
+          <button type="button" class="btn ghost" data-helpful="0">👎 No</button>
+          <input id="ai-comment" class="input" maxlength="500" placeholder="Optional: what was confusing or missing?" />
+          <button type="button" id="ai-comment-send" class="btn ghost">Send</button>
+        </div>
+      </div>
+    </section>
+
     <!-- ── DASHBOARD ─────────────────────────────────────────────────── -->
-    <section id="dashboard" class="panel active">
+    <section id="dashboard" class="panel">
       <div class="panel-head">
         <h2>Paper Portfolio</h2>
         <div class="actions">
@@ -98,6 +150,8 @@
 
       <div id="bt-results" class="hidden">
         <div class="cards" id="metrics-cards"></div>
+        <div class="actions spaced"><button id="bt-explain" class="btn ghost">Explain with AI</button></div>
+        <div id="bt-explanation" class="ai-explanation ai-card hidden"></div>
 
         <h3 class="section-title">Equity Curve</h3>
         <div class="chart-box"><canvas id="equity-chart"></canvas></div>

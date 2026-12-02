@@ -6,7 +6,9 @@ Flask routes stay trivial.  No business logic lives here that isn't already
 in the underlying modules — this is purely glue + serialisation.
 """
 
+import contextlib
 import datetime
+import threading
 
 import pandas as pd
 
@@ -21,6 +23,27 @@ from paper_trader.trade_store import (
     get_trade_stats,
 )
 from paper_trader.trader import _tick, load_state, save_state
+from ai import assistant
+from ai.usage_log import log_event, summary as usage_summary
+
+
+# The engines read the module-level STRATEGY / PORTFOLIO dicts.  AI-generated
+# strategies temporarily override them; the lock keeps concurrent requests in
+# one worker from seeing each other's parameters.
+_config_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _config_overrides(strategy: dict | None = None, portfolio: dict | None = None):
+    with _config_lock:
+        saved_s, saved_p = dict(STRATEGY), dict(PORTFOLIO)
+        STRATEGY.update(strategy or {})
+        PORTFOLIO.update(portfolio or {})
+        try:
+            yield
+        finally:
+            STRATEGY.clear(); STRATEGY.update(saved_s)
+            PORTFOLIO.clear(); PORTFOLIO.update(saved_p)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -107,6 +130,8 @@ def run_backtest_service(
     symbols: list[str] | None = None,
     start: str | None = None,
     end: str | None = None,
+    strategy: dict | None = None,
+    portfolio: dict | None = None,
 ) -> dict:
     symbols = symbols or list(UNIVERSE)
     start = start or DATA["default_start"]
@@ -116,10 +141,11 @@ def run_backtest_service(
     if not price_data:
         return {"error": "No usable data for the selected symbols / date range."}
 
-    signals_data = {sym: compute_signals(df) for sym, df in price_data.items()}
-    pv, trades = run_backtest(price_data, signals_data)
-    bh = buy_and_hold(price_data, PORTFOLIO["initial_capital"])
-    metrics = compute_metrics(pv, PORTFOLIO["initial_capital"], trades, bh)
+    with _config_overrides(strategy, portfolio):
+        signals_data = {sym: compute_signals(df) for sym, df in price_data.items()}
+        pv, trades = run_backtest(price_data, signals_data)
+        bh = buy_and_hold(price_data, PORTFOLIO["initial_capital"])
+        metrics = compute_metrics(pv, PORTFOLIO["initial_capital"], trades, bh)
 
     strat = pv["value"]
     drawdown = (strat - strat.cummax()) / strat.cummax()
@@ -218,3 +244,67 @@ def run_paper_tick() -> dict:
     _tick(state, list(UNIVERSE))
     save_state(state)
     return get_portfolio()
+
+
+# ── AI features ──────────────────────────────────────────────────────────────
+
+def ai_strategy_service(prompt: str) -> dict:
+    """Plain-English idea -> validated plan -> real backtest -> explanation."""
+    prompt = (prompt or "").strip()
+    if len(prompt) < 5:
+        return {"error": "Describe a strategy in a sentence or two."}
+
+    plan, plan_source = assistant.parse_strategy(prompt)
+    result = run_backtest_service(
+        plan["symbols"] or None, plan["start"], plan["end"],
+        plan["strategy"], plan["portfolio"],
+    )
+    if "error" in result:
+        log_event("strategy_run", prompt=prompt, plan=plan, ok=False, error=result["error"])
+        return {**result, "plan": plan}
+
+    effective = {
+        "strategy": {**STRATEGY, **plan["strategy"]},
+        "portfolio": {k: {**PORTFOLIO, **plan["portfolio"]}[k] for k in assistant.PORTFOLIO_BOUNDS},
+    }
+    explanation, explain_source = assistant.explain_backtest(
+        result["metrics"], result["trades"],
+        {"user_idea": prompt, "summary": plan["summary"], **effective,
+         "symbols": result["symbols"], "period": f"{result['start']} to {result['end']}"},
+    )
+    run_id = log_event(
+        "strategy_run", prompt=prompt, plan=plan, ok=True,
+        source=plan_source, total_return=result["metrics"].get("Total Return"),
+    )
+    return {
+        **result,
+        "run_id": run_id,
+        "plan": plan,
+        "effective": effective,
+        "explanation": explanation,
+        "ai_source": "ai" if plan_source == explain_source == "ai" else "fallback",
+    }
+
+
+def ai_explain_service(metrics: dict, trades: list, context: dict | None = None) -> dict:
+    if not metrics:
+        return {"error": "Run a backtest first."}
+    text, source = assistant.explain_backtest(metrics, trades or [], context)
+    run_id = log_event("explain", source=source)
+    return {"explanation": text, "ai_source": source, "run_id": run_id}
+
+
+def ai_feedback_service(run_id: str, helpful: bool | None, comment: str = "") -> dict:
+    log_event("feedback", run_id=str(run_id)[:20],
+              helpful=None if helpful is None else bool(helpful),
+              comment=(comment or "").strip()[:500])
+    return {"ok": True}
+
+
+def ai_status() -> dict:
+    return {"ai_enabled": assistant.ai_available(), "model": assistant.MODEL}
+
+
+def ai_usage() -> dict:
+    """Aggregate tester evidence (prompts, feedback).  Admin-only route."""
+    return usage_summary()

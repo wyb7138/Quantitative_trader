@@ -170,7 +170,7 @@ const CHART_DEFAULTS = {
   },
 };
 
-function renderMetrics(metrics) {
+function renderMetrics(metrics, target = "#metrics-cards") {
   const order = [
     "Total Return", "CAGR", "Sharpe Ratio", "Sortino Ratio",
     "Max Drawdown", "Calmar Ratio", "Buy & Hold Return", "Alpha (approx)",
@@ -179,7 +179,7 @@ function renderMetrics(metrics) {
   const keys = order.filter((k) => k in metrics).concat(
     Object.keys(metrics).filter((k) => !order.includes(k) && k !== "Period")
   );
-  $("#metrics-cards").innerHTML = keys
+  $(target).innerHTML = keys
     .map((k) => {
       const v = metrics[k];
       const cls = /^[+\-]/.test(String(v)) ? signClass(parseFloat(v)) : "";
@@ -271,6 +271,8 @@ $("#backtest-form").addEventListener("submit", async (e) => {
       end: $("#bt-end").value,
     });
     const data = await api("/api/backtest", { method: "POST", body });
+    lastBacktest = data;
+    $("#bt-explanation").classList.add("hidden");
     $("#bt-status").textContent = `${data.symbols.length} symbols · ${data.start} → ${data.end}`;
     renderMetrics(data.metrics);
     renderEquityChart(data.equity);
@@ -339,3 +341,144 @@ async function init() {
   loadTrades();
 }
 init();
+
+
+// ── AI strategy ────────────────────────────────────────────────────────────
+let lastBacktest = null;
+let aiRunId = null;
+let aiEquityChart;
+
+const escapeHtml = (t) =>
+  String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function miniMarkdown(text) {
+  return escapeHtml(text)
+    .split(/\n{2,}/)
+    .map((p) => `<p>${p.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+
+const PARAM_LABELS = {
+  rsi_oversold: (v) => `RSI buy < ${v}`,
+  rsi_overbought: (v) => `RSI sell > ${v}`,
+  rsi_period: (v) => `RSI period ${v}`,
+  bb_period: (v) => `Bollinger ${v}d`,
+  bb_std: (v) => `Bollinger ±${v}σ`,
+  signal_threshold: (v) => `${v}+ signals to buy`,
+  max_positions: (v) => `max ${v} positions`,
+  position_size: (v) => `${(v * 100).toFixed(0)}% per position`,
+  stop_loss_pct: (v) => `${(v * 100).toFixed(1)}% stop loss`,
+};
+
+function renderPlan(data) {
+  const plan = data.plan;
+  $("#ai-summary").textContent = plan.summary || "";
+  const changed = { ...plan.strategy, ...plan.portfolio };
+  const chips = [
+    `<span class="chip on">${data.symbols.length} stocks: ${escapeHtml(data.symbols.join(", "))}</span>`,
+    `<span class="chip on">${data.start} → ${data.end}</span>`,
+    ...Object.entries(changed).map(([k, v]) =>
+      `<span class="chip on">${escapeHtml(PARAM_LABELS[k] ? PARAM_LABELS[k](v) : `${k}=${v}`)}</span>`),
+  ];
+  if (!Object.keys(changed).length) chips.push(`<span class="chip">default settings</span>`);
+  $("#ai-params").innerHTML = chips.join("");
+  $("#ai-assumptions").innerHTML = (plan.assumptions || [])
+    .map((a) => `<li>${escapeHtml(a)}</li>`).join("");
+}
+
+function renderAiEquity(eq) {
+  aiEquityChart?.destroy();
+  aiEquityChart = new Chart($("#ai-equity-chart"), {
+    type: "line",
+    data: {
+      labels: eq.dates,
+      datasets: [
+        { label: "Your strategy", data: eq.strategy, borderColor: "#4c8dff", backgroundColor: "rgba(76,141,255,0.08)", fill: true, pointRadius: 0, borderWidth: 1.8, tension: 0.05 },
+        { label: "Buy & Hold", data: eq.buy_hold, borderColor: "#f5b942", borderDash: [5, 4], pointRadius: 0, borderWidth: 1.4, tension: 0.05 },
+      ],
+    },
+    options: {
+      ...CHART_DEFAULTS,
+      scales: {
+        ...CHART_DEFAULTS.scales,
+        y: { ...CHART_DEFAULTS.scales.y, ticks: { ...CHART_DEFAULTS.scales.y.ticks, callback: (v) => "$" + (v / 1000).toFixed(0) + "k" } },
+      },
+    },
+  });
+}
+
+$$("#ai-examples .chip").forEach((chip) =>
+  chip.addEventListener("click", () => { $("#ai-prompt").value = chip.textContent; $("#ai-prompt").focus(); }));
+
+$("#ai-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const prompt = $("#ai-prompt").value.trim();
+  if (!prompt) return toast("Describe a strategy first.", true);
+  const btn = $("#ai-form button[type=submit]");
+  busy(btn, true, "Thinking…");
+  $("#ai-status").textContent = "Reading your idea, fetching prices, running the backtest…";
+  try {
+    const data = await api("/api/ai/strategy", { method: "POST", body: JSON.stringify({ prompt }) });
+    aiRunId = data.run_id;
+    $("#ai-status").textContent = "";
+    renderPlan(data);
+    $("#ai-explanation").innerHTML = miniMarkdown(data.explanation);
+    renderMetrics(data.metrics, "#ai-metrics");
+    renderAiEquity(data.equity);
+    $$("#ai-feedback button").forEach((b) => (b.disabled = false));
+    $("#ai-comment").value = "";
+    $("#ai-results").classList.remove("hidden");
+  } catch (err) {
+    $("#ai-status").textContent = "";
+    toast(err.message, true);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+async function sendFeedback(helpful, comment = "") {
+  if (!aiRunId) return;
+  await api("/api/ai/feedback", { method: "POST", body: JSON.stringify({ run_id: aiRunId, helpful, comment }) });
+  toast("Thanks for the feedback!");
+}
+
+$$("#ai-feedback [data-helpful]").forEach((b) =>
+  b.addEventListener("click", async () => {
+    $$("#ai-feedback [data-helpful]").forEach((x) => (x.disabled = true));
+    await sendFeedback(b.dataset.helpful === "1").catch((e) => toast(e.message, true));
+  }));
+
+$("#ai-comment-send").addEventListener("click", async () => {
+  const c = $("#ai-comment").value.trim();
+  if (!c) return;
+  await sendFeedback(null, c).catch((e) => toast(e.message, true));
+  $("#ai-comment").value = "";
+});
+
+$("#bt-explain").addEventListener("click", async () => {
+  if (!lastBacktest) return;
+  const btn = $("#bt-explain");
+  busy(btn, true, "Explaining…");
+  try {
+    const data = await api("/api/ai/explain", {
+      method: "POST",
+      body: JSON.stringify({
+        metrics: lastBacktest.metrics,
+        trades: lastBacktest.trades,
+        context: { symbols: lastBacktest.symbols, period: `${lastBacktest.start} to ${lastBacktest.end}`, settings: "default" },
+      }),
+    });
+    $("#bt-explanation").innerHTML = miniMarkdown(data.explanation);
+    $("#bt-explanation").classList.remove("hidden");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+api("/api/ai/status").then((s) => {
+  const el = $("#ai-mode");
+  el.textContent = s.ai_enabled ? "AI on" : "AI off · keyword mode";
+  el.classList.remove("hidden");
+}).catch(() => {});

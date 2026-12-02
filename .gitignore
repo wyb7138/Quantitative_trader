@@ -4,3 +4,5 @@ __pycache__/
 paper_trader/trades_log.json
 paper_trader/portfolio_state.json
 trades_export.csv
+
+ai_usage_log.jsonl

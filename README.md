@@ -4,6 +4,27 @@ A quantitative algorithmic trading agent (mean reversion + momentum using RSI,
 Bollinger Bands, and MACD) with a CLI, a paper-trading loop, a backtesting
 engine, and a **browser dashboard**.
 
+## AI Strategy (plain English → backtest)
+
+The **AI Strategy** tab (the default tab) lets someone describe a trading idea in
+plain English — e.g. *"buy oversold big-tech stocks, hold at most 3, cut losses
+at 4%"*. Claude turns it into validated engine parameters, the existing backtest
+engine runs it on real historical prices, and Claude explains the result
+(verdict, why, risk, what to try next). Users can rate each result 👍/👎.
+
+Safeguards: model output is clamped to safe parameter ranges (`ai/assistant.py`),
+explanations may only use numbers the engine computed, LLM calls are rate limited
+per client, and everything is paper trading.
+
+| Env var | Purpose |
+|---|---|
+| `ANTHROPIC_API_KEY` | API key for local dev (without it, a keyword fallback is used) |
+| `AI_SECRET_ID` | Secrets Manager id holding the key in production, e.g. `quant-trader/anthropic` |
+| `AI_MODEL` | Model id (default `claude-haiku-5-5`) |
+| `AI_CALLS_PER_HOUR` | Per-client LLM call limit (default 30) |
+| `ADMIN_TOKEN` | Enables `GET /api/ai/usage?token=…` (tester prompts, ratings, comments) |
+| `AI_LOG_FILE` | Usage log path (default `ai_usage_log.jsonl`; also logged to CloudWatch) |
+
 ## Install
 
 ```bash
