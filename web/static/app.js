@@ -13,6 +13,12 @@ async function api(path, opts = {}) {
   if (adminToken()) headers["X-Admin-Token"] = adminToken();
   const res = await fetch(path, { headers, ...opts });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 403 && path.startsWith("/api/agent")) {
+    // Wrong or missing admin token: forget it and show the unlock box again.
+    try { localStorage.removeItem("qt_admin_token"); } catch {}
+    const lock = document.querySelector("#agent-lock");
+    if (lock) lock.classList.remove("hidden");
+  }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
