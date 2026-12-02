@@ -348,7 +348,7 @@ def explain_backtest(metrics: dict, trades: list[dict], context: dict | None = N
         if text and getattr(msg, "stop_reason", None) == "max_tokens":
             # Never show a half sentence: cut back to the last full sentence.
             cut = max(text.rfind(". "), text.rfind(".\n"), text.rfind(".**"))
-            text = (text[: cut + 1] if cut > 0 else text) + "\n\n_(Explanation shortened.)_"
+            text = (text[: cut + 1] if cut > 0 else text) + "\n\n(Explanation shortened.)"
         return (text or _fallback_explanation(metrics, digest)), ("ai" if text else "fallback")
     except Exception:
         return _fallback_explanation(metrics, digest), "fallback"
