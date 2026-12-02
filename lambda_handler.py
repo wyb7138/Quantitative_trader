@@ -18,6 +18,21 @@ from paper_trader.trader import _tick, load_state, save_state
 
 
 def handler(event, context):
+    """Trading tick by default; strategy agent when event["task"] == "agent".
+
+    Two EventBridge rules target this function (see aws/setup.sh):
+      quant-paper-tick       every minute in market hours  -> trading tick
+      quant-strategy-agent   weekly, input {"task":"agent"} -> agent run
+    """
+    if (event or {}).get("task") == "agent":
+        from agent.agent import AgentError, run_agent
+
+        try:
+            p = run_agent(trigger="schedule")
+            return {"statusCode": 200, "body": f"agent run {p['id']}: {p['status']}"}
+        except AgentError as exc:
+            return {"statusCode": 400, "body": str(exc)}
+
     state = load_state()
     _tick(state, UNIVERSE)
     save_state(state)

@@ -23,6 +23,7 @@ import os
 import re
 from functools import lru_cache
 
+from ai.costs import record_usage
 from config import DATA, PORTFOLIO, STRATEGY, UNIVERSE
 
 MODEL = os.environ.get("AI_MODEL", "claude-haiku-5-5")
@@ -265,6 +266,7 @@ def parse_strategy(text: str) -> tuple[dict, str]:
             tool_choice={"type": "tool", "name": "set_strategy"},
             messages=[{"role": "user", "content": text}],
         )
+        record_usage(msg, MODEL, "parse_strategy")
         block = next(b for b in msg.content if b.type == "tool_use")
         return validate_plan(dict(block.input)), "ai"
     except Exception as exc:  # network, quota, malformed output
@@ -332,6 +334,7 @@ def explain_backtest(metrics: dict, trades: list[dict], context: dict | None = N
             system=EXPLAIN_SYSTEM,
             messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
         )
+        record_usage(msg, MODEL, "explain_backtest")
         text = "".join(b.text for b in msg.content if b.type == "text").strip()
         return (text or _fallback_explanation(metrics, digest)), ("ai" if text else "fallback")
     except Exception:

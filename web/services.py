@@ -6,9 +6,7 @@ Flask routes stay trivial.  No business logic lives here that isn't already
 in the underlying modules — this is purely glue + serialisation.
 """
 
-import contextlib
 import datetime
-import threading
 
 import pandas as pd
 
@@ -27,23 +25,7 @@ from ai import assistant
 from ai.usage_log import log_event, summary as usage_summary
 
 
-# The engines read the module-level STRATEGY / PORTFOLIO dicts.  AI-generated
-# strategies temporarily override them; the lock keeps concurrent requests in
-# one worker from seeing each other's parameters.
-_config_lock = threading.Lock()
-
-
-@contextlib.contextmanager
-def _config_overrides(strategy: dict | None = None, portfolio: dict | None = None):
-    with _config_lock:
-        saved_s, saved_p = dict(STRATEGY), dict(PORTFOLIO)
-        STRATEGY.update(strategy or {})
-        PORTFOLIO.update(portfolio or {})
-        try:
-            yield
-        finally:
-            STRATEGY.clear(); STRATEGY.update(saved_s)
-            PORTFOLIO.clear(); PORTFOLIO.update(saved_p)
+from strategy.overrides import config_overrides as _config_overrides
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────

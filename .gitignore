@@ -7,3 +7,4 @@ trades_export.csv
 
 ai_usage_log.jsonl
 track_record/
+agent/agent_state.json

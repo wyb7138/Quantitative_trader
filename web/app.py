@@ -14,6 +14,15 @@ Routes
   POST /api/ai/explain       explain an existing backtest result
   POST /api/ai/feedback      thumbs up/down + optional comment
   GET  /api/ai/usage         tester stats (requires ?token=ADMIN_TOKEN)
+
+  Strategy agent (changes require the X-Admin-Token header = ADMIN_TOKEN;
+  without ADMIN_TOKEN set they are allowed only from localhost):
+  GET  /api/agent            goal, mode, active version, pending proposal, history
+  POST /api/agent/goal       {text, risk, max_drawdown_pct}
+  POST /api/agent/settings   {mode: "approve"|"auto", paused: bool}
+  POST /api/agent/run        run the agent now
+  POST /api/agent/decide     {proposal_id, approve: bool}
+  POST /api/agent/rollback   {version}
 """
 
 import os
@@ -52,6 +61,14 @@ def _ai_rate_limited() -> bool:
         return True
     q.append(now)
     return False
+
+
+def _is_admin() -> bool:
+    token = os.environ.get("ADMIN_TOKEN")
+    if token:
+        return request.headers.get("X-Admin-Token") == token
+    # No token configured: allow only direct local requests (development).
+    return not request.headers.get("X-Forwarded-For") and request.remote_addr in ("127.0.0.1", "::1")
 
 
 def create_app() -> Flask:
@@ -139,6 +156,56 @@ def create_app() -> Flask:
         if not token or request.args.get("token") != token:
             return jsonify({"error": "Not authorized."}), 403
         return jsonify(services.ai_usage())
+
+    # ── strategy agent ───────────────────────────────────────────────────
+    from agent import agent as strategy_agent
+
+    def _admin_call(fn):
+        if not _is_admin():
+            return jsonify({"error": "Admin token required to change the strategy."}), 403
+        try:
+            return jsonify(fn())
+        except strategy_agent.AgentError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/api/agent")
+    def agent_state():
+        state = strategy_agent.public_state()
+        state["can_edit"] = _is_admin() or bool(os.environ.get("ADMIN_TOKEN"))
+        return jsonify(state)
+
+    @app.post("/api/agent/goal")
+    def agent_goal():
+        payload = request.get_json(silent=True) or {}
+        return _admin_call(lambda: (strategy_agent.set_goal(payload), strategy_agent.public_state())[1])
+
+    @app.post("/api/agent/settings")
+    def agent_settings():
+        p = request.get_json(silent=True) or {}
+        return _admin_call(lambda: (strategy_agent.set_mode(p.get("mode"), p.get("paused")),
+                                    strategy_agent.public_state())[1])
+
+    @app.post("/api/agent/run")
+    def agent_run():
+        if _ai_rate_limited():
+            return jsonify({"error": "Rate limit reached. Try again in an hour."}), 429
+        return _admin_call(lambda: {"proposal": strategy_agent.run_agent("manual"),
+                                    "state": strategy_agent.public_state()})
+
+    @app.post("/api/agent/decide")
+    def agent_decide():
+        p = request.get_json(silent=True) or {}
+        return _admin_call(lambda: (strategy_agent.decide(str(p.get("proposal_id", "")), bool(p.get("approve"))),
+                                    strategy_agent.public_state())[1])
+
+    @app.post("/api/agent/rollback")
+    def agent_rollback():
+        p = request.get_json(silent=True) or {}
+        try:
+            version = int(p.get("version"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "version must be a number"}), 400
+        return _admin_call(lambda: (strategy_agent.rollback(version), strategy_agent.public_state())[1])
 
     # ── favicon ──────────────────────────────────────────────────────────
     @app.get("/favicon.ico")

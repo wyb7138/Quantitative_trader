@@ -27,6 +27,9 @@ ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 CACHE_BUCKET="quant-cache-${ACCOUNT_ID}"
 STATE_TABLE="quant-paper-state"
 TRADES_TABLE="quant-trades"
+AI_SECRET_ID="quant-trader/anthropic"
+# Protects strategy changes in the Agent tab. Pass your own or one is generated.
+ADMIN_TOKEN="${ADMIN_TOKEN:-$(openssl rand -hex 16)}"
 
 ECR_REPO="quant-web"
 SERVICE_NAME="quant-web"
@@ -94,7 +97,9 @@ SOURCE_CFG=$(cat <<JSON
       "RuntimeEnvironmentVariables": {
         "STATE_TABLE": "${STATE_TABLE}",
         "TRADES_TABLE": "${TRADES_TABLE}",
-        "CACHE_BUCKET": "${CACHE_BUCKET}"
+        "CACHE_BUCKET": "${CACHE_BUCKET}",
+        "AI_SECRET_ID": "${AI_SECRET_ID}",
+        "ADMIN_TOKEN": "${ADMIN_TOKEN}"
       }
     }
   },
@@ -138,6 +143,9 @@ echo "App Runner is building/rolling out now (a few minutes the first time)."
 echo "Track status with:"
 echo "  aws apprunner describe-service --service-arn ${SERVICE_ARN} \\"
 echo "    --region ${REGION} --query 'Service.Status' --output text"
+echo ""
+echo "ADMIN_TOKEN (enter it in the Agent tab to change the strategy): ${ADMIN_TOKEN}"
+echo "Re-run with ADMIN_TOKEN=<same value> bash aws/deploy_web.sh to keep it on redeploys."
 echo ""
 echo "NOTE: the dashboard URL is public and unauthenticated.  Put it behind"
 echo "auth (custom domain + Cognito/WAF) or restrict access before exposing"

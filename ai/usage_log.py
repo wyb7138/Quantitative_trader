@@ -50,7 +50,15 @@ def summary() -> dict:
     fb = [e for e in events if e["event"] == "feedback"]
     rated = [e for e in fb if e.get("helpful") is not None]
     helpful = sum(1 for e in rated if e["helpful"])
+    calls = [e for e in events if e["event"] == "llm_call"]
+    month = datetime.date.today().strftime("%Y-%m")
+    month_calls = [e for e in calls if str(e.get("ts", "")).startswith(month)]
+    cost = lambda rows: round(sum(e.get("est_usd") or 0 for e in rows), 4)
     return {
+        "llm_calls": len(calls),
+        "est_cost_usd_total": cost(calls),
+        "est_cost_usd_this_month": cost(month_calls),
+        "agent_runs": sum(1 for e in events if e["event"] == "agent_run"),
         "strategy_runs": len(runs),
         "explanations": sum(1 for e in events if e["event"] == "explain"),
         "ratings": len(rated),
