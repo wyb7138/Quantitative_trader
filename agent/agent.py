@@ -200,7 +200,7 @@ def _ask_claude(context: dict) -> dict:
         raise AgentError("The agent needs an Anthropic API key (ANTHROPIC_API_KEY or AI_SECRET_ID).")
     msg = client.messages.create(
         model=AGENT_MODEL,
-        max_tokens=2000,
+        max_tokens=4000,
         system=_system_prompt(),
         tools=[PROPOSAL_TOOL],
         tool_choice={"type": "tool", "name": "propose_strategy_update"},

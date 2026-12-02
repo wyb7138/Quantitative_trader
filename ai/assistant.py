@@ -166,6 +166,15 @@ def _valid_date(s: str | None, fallback: str) -> str:
     return d.isoformat()
 
 
+def _trim(text: str, limit: int) -> str:
+    """Shorten at a sentence or word boundary instead of mid-word."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("; "))
+    return cut[: end + 1] if end > limit // 2 else cut[: cut.rfind(" ")] + "…"
+
+
 def validate_plan(raw: dict) -> dict:
     """Clamp every field to safe ranges.  Never trust model output directly."""
     notes = list(raw.get("assumptions") or [])[:6]
@@ -213,7 +222,7 @@ def validate_plan(raw: dict) -> dict:
         "strategy": strategy,
         "portfolio": portfolio,
         "summary": str(raw.get("summary") or "").strip()[:300],
-        "assumptions": [str(n)[:200] for n in notes],
+        "assumptions": [_trim(str(n), 400) for n in notes],
     }
 
 
@@ -260,7 +269,7 @@ def parse_strategy(text: str) -> tuple[dict, str]:
     try:
         msg = client.messages.create(
             model=MODEL,
-            max_tokens=800,
+            max_tokens=1500,
             system=PLAN_SYSTEM,
             tools=[PLAN_TOOL],
             tool_choice={"type": "tool", "name": "set_strategy"},
@@ -280,7 +289,7 @@ def parse_strategy(text: str) -> tuple[dict, str]:
 EXPLAIN_SYSTEM = """You explain stock-strategy backtest results to beginners in plain English.
 Rules:
 - Use ONLY the numbers provided. Do not invent or estimate any figure.
-- 120-180 words, four short parts with these bold labels: **Verdict**, **Why**,
+- 120-180 words in total; finish every part. Four short parts with these bold labels: **Verdict**, **Why**,
   **Risk**, **Try next**.
 - Verdict: did it beat buy-and-hold, and was the ride smoother or bumpier?
 - Why: point to concrete evidence (win rate, stop losses, which symbols made or lost money).
@@ -330,12 +339,16 @@ def explain_backtest(metrics: dict, trades: list[dict], context: dict | None = N
     try:
         msg = client.messages.create(
             model=MODEL,
-            max_tokens=500,
+            max_tokens=1500,
             system=EXPLAIN_SYSTEM,
             messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
         )
         record_usage(msg, MODEL, "explain_backtest")
         text = "".join(b.text for b in msg.content if b.type == "text").strip()
+        if text and getattr(msg, "stop_reason", None) == "max_tokens":
+            # Never show a half sentence: cut back to the last full sentence.
+            cut = max(text.rfind(". "), text.rfind(".\n"), text.rfind(".**"))
+            text = (text[: cut + 1] if cut > 0 else text) + "\n\n_(Explanation shortened.)_"
         return (text or _fallback_explanation(metrics, digest)), ("ai" if text else "fallback")
     except Exception:
         return _fallback_explanation(metrics, digest), "fallback"
