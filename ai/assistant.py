@@ -94,6 +94,49 @@ def ai_available() -> bool:
     return _client() is not None
 
 
+# Models that reject a forced tool_choice (e.g. ones that think before
+# answering).  Filled in at runtime the first time a model refuses.
+_NO_FORCED_TOOL: set[str] = set()
+
+
+def call_tool(model: str, system: str, tool: dict, user_content: str,
+              max_tokens: int, purpose: str) -> dict | None:
+    """Ask the model to answer through ``tool`` and return the tool input.
+
+    Forces the tool when the model allows it.  If the API rejects a forced
+    tool_choice for this model, retries with tool_choice "auto" and an
+    explicit instruction to call the tool.  Returns None if the model still
+    answers without calling it.  Other API errors propagate to the caller.
+    """
+    client = _client()
+    if client is None:
+        return None
+
+    def _send(forced: bool):
+        sys_text = system if forced else (
+            system + f"\n\nAlways respond by calling the {tool['name']} tool exactly once. Do not reply with plain text."
+        )
+        kwargs = dict(model=model, max_tokens=max_tokens, system=sys_text, tools=[tool],
+                      messages=[{"role": "user", "content": user_content}])
+        kwargs["tool_choice"] = {"type": "tool", "name": tool["name"]} if forced else {"type": "auto"}
+        msg = client.messages.create(**kwargs)
+        record_usage(msg, model, purpose)
+        return msg
+
+    if model in _NO_FORCED_TOOL:
+        msg = _send(forced=False)
+    else:
+        try:
+            msg = _send(forced=True)
+        except Exception as exc:
+            if "tool_choice" not in str(exc):
+                raise
+            _NO_FORCED_TOOL.add(model)
+            msg = _send(forced=False)
+    block = next((b for b in msg.content if getattr(b, "type", "") == "tool_use"), None)
+    return dict(block.input) if block is not None else None
+
+
 # ── 1. Plain English -> strategy plan ────────────────────────────────────────
 
 PLAN_TOOL = {
@@ -267,17 +310,10 @@ def parse_strategy(text: str) -> tuple[dict, str]:
     if client is None:
         return _fallback_plan(text), "fallback"
     try:
-        msg = client.messages.create(
-            model=MODEL,
-            max_tokens=1500,
-            system=PLAN_SYSTEM,
-            tools=[PLAN_TOOL],
-            tool_choice={"type": "tool", "name": "set_strategy"},
-            messages=[{"role": "user", "content": text}],
-        )
-        record_usage(msg, MODEL, "parse_strategy")
-        block = next(b for b in msg.content if b.type == "tool_use")
-        return validate_plan(dict(block.input)), "ai"
+        raw = call_tool(MODEL, PLAN_SYSTEM, PLAN_TOOL, text, 1500, "parse_strategy")
+        if raw is None:
+            raise ValueError("model did not call the tool")
+        return validate_plan(raw), "ai"
     except Exception as exc:  # network, quota, malformed output
         plan = _fallback_plan(text)
         plan["assumptions"].append(f"AI request failed ({type(exc).__name__}); used keyword rules.")

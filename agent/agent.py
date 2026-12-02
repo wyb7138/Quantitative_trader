@@ -30,7 +30,6 @@ import numpy as np
 from agent import news as news_mod
 from agent import store
 from ai import assistant
-from ai.costs import record_usage
 from ai.usage_log import log_event
 from backtest.engine import run_backtest
 from config import PORTFOLIO, STRATEGY, UNIVERSE
@@ -195,20 +194,16 @@ Rules:
 
 
 def _ask_claude(context: dict) -> dict:
-    client = assistant._client()
-    if client is None:
+    if not assistant.ai_available():
         raise AgentError("The agent needs an Anthropic API key (ANTHROPIC_API_KEY or AI_SECRET_ID).")
-    msg = client.messages.create(
-        model=AGENT_MODEL,
-        max_tokens=4000,
-        system=_system_prompt(),
-        tools=[PROPOSAL_TOOL],
-        tool_choice={"type": "tool", "name": "propose_strategy_update"},
-        messages=[{"role": "user", "content": context["prompt"]}],
-    )
-    record_usage(msg, AGENT_MODEL, "agent_proposal")
-    block = next(b for b in msg.content if b.type == "tool_use")
-    return dict(block.input)
+    try:
+        raw = assistant.call_tool(AGENT_MODEL, _system_prompt(), PROPOSAL_TOOL,
+                                  context["prompt"], 4000, "agent_proposal")
+    except Exception as exc:  # API error: show it in the UI instead of a 500
+        raise AgentError(f"Claude request failed ({type(exc).__name__}): {str(exc)[:300]}") from exc
+    if raw is None:
+        raise AgentError("Claude answered without a proposal. Try running the agent again.")
+    return raw
 
 
 # Tests replace this to run the pipeline without network access.
